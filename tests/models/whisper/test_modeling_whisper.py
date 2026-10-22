@@ -26,7 +26,7 @@ import pytest
 from huggingface_hub import hf_hub_download
 from parameterized import parameterized
 
-from transformers import WhisperConfig
+from transformers import GenerationConfig, WhisperConfig
 from transformers.testing_utils import (
     Expectations,
     is_flaky,
@@ -562,6 +562,31 @@ class WhisperModelTest(ModelTesterMixin, GenerationTesterMixin, PipelineTesterMi
         # test list of the wrong length
         with self.assertRaises(ValueError):
             model.generate(input_features, language=["en"] * (input_features.shape[0] + 1))
+
+    def test_detect_language_return_probs(self):
+        config, inputs_dict = self.model_tester.prepare_config_and_inputs()
+        input_features = inputs_dict["input_features"].to(torch_device)
+        model = WhisperForConditionalGeneration(config).to(torch_device).eval()
+
+        generation_config = GenerationConfig.from_model_config(config)
+        generation_config.lang_to_id = {"<|en|>": 85, "<|fr|>": 86, "<|de|>": 87}
+        language_token_ids = list(generation_config.lang_to_id.values())
+
+        lang_ids = model.detect_language(input_features, generation_config=generation_config)
+        lang_ids_with_probs, probs = model.detect_language(
+            input_features, generation_config=generation_config, return_probs=True
+        )
+
+        self.assertIsInstance(lang_ids, torch.Tensor)
+        torch.testing.assert_close(lang_ids, lang_ids_with_probs)
+        self.assertEqual(probs.shape, (input_features.shape[0], config.vocab_size))
+        torch.testing.assert_close(probs.sum(-1), torch.ones(input_features.shape[0], device=probs.device))
+        torch.testing.assert_close(probs.argmax(-1), lang_ids)
+        self.assertTrue((probs[:, language_token_ids] > 0).all())
+
+        non_language_token_mask = torch.ones(config.vocab_size, dtype=torch.bool, device=probs.device)
+        non_language_token_mask[language_token_ids] = False
+        self.assertTrue((probs[:, non_language_token_mask] == 0).all())
 
     def test_forward_signature(self):
         config, _ = self.model_tester.prepare_config_and_inputs_for_common()
